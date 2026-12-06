@@ -23,7 +23,7 @@ function createAbortSignal(ms){
 </script>
 <meta charset="utf-8"/>
 <meta content="width=device-width,initial-scale=1.0,user-scalable=no" name="viewport"/>
-<title>JND28 AI v10.2.1.1 · 双核融合 · 维护自动恢复版</title>
+<title>JND28 AI v10.2.1.2 · 双核融合 · 开奖同步修复版</title>
 <script async="" src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.15.0/dist/tf.min.js"></script>
 <style>
 		:root{--bg:#0a0a0a;--card-bg:#111111;--border:#2a2a2a;--glow-blue:#00f0ff;--glow-pink:#ff2d55;--glow-gold:#ffd700;--text:#e0e0e0;--accent:#ff4785;}
@@ -254,7 +254,7 @@ body::before{background:none;animation:none;}
 
 
 <header class="ux-head"><div class="ux-brand" style="padding:4px 4px 10px 4px;"><div class="ux-eyebrow"><span class="ux-dot"></span> UNIFIED WORKSTATION <span class="ux-muted">9.0 研究引擎 × 4.3.0 经典DS</span></div>
-<h1>JND28 AI · v10.2.1 云手机维护自动恢复版</h1>
+<h1>JND28 AI · v10.2.1.2 开奖同步修复版</h1>
 <div class="small"><span id="engine-status"></span></div>
 <p class="ux-subtitle">一个界面管理两套预测逻辑 · 保持独立锁单与原功能</p></div><div class="ux-livebar"><div class="top-blocks">
 <div class="top-block">
@@ -2259,11 +2259,15 @@ body::before{background:none;animation:none;}
     const JND28_DATA_URL_KEY='jnd28_data_custom_url_v820';
     const JND28_SOURCE_TABLE={
         world:{label:'pc28.world（第三方）',url:'https://pc28.world/api/v1/draws?limit=100'},
-        legacy:{label:'pc28.help（原接口）',url:'https://pc28.help/api/kj.json?nbr=100'}
+        legacy:{label:'pc28.help（原接口）',url:'https://pc28.help/api/keno.json?nbr=100'}
     };
     let jnd28LineMode='auto',jnd28CustomUrl='',jnd28ActiveLine='',jnd28LastLiveTime=0,jnd28LiveDataValid=false,jnd28HistoryIsSynthetic=false;
     /* v10.2.1: Chrome maintenance/outage recovery watchdog. No persisted flags, no storage mutations. */
     let jnd28LoadBusy=false,jnd28RecoveryTimer=null,jnd28RecoveryLastAttempt=0,jnd28RecoveryLastGood=0,jnd28RecoveryFailures=0,jnd28RecoveryError='';
+    // Display-only state is independent of training and ledger state.
+    let jnd28PreferredLine='',jnd28HeaderLatest=null,jnd28HeaderDeadline=null,jnd28HeaderState='loading';
+    let jnd28HeaderBusy=false,jnd28HeaderLastAttempt=0,jnd28Computing=false,jnd28QueuedRefresh=false;
+    let jnd28AwaitPeriod='',jnd28RetryKind='offline';
     function jnd28InMaintenanceWindow(){
         // BCLC Pacific local ~04:00-04:30 daily; timezone conversion handles daylight saving automatically.
         // This is a HINT for UI/backoff only, not proof of a maintenance event or permission to lock.
@@ -2273,7 +2277,11 @@ body::before{background:none;animation:none;}
             return hour===3&&min>=55 || hour===4&&min<=45;
         }catch(_){return false;}
     }
-    function jnd28RecoveryDelay(){return jnd28InMaintenanceWindow()?90000:45000;}
+    function jnd28RecoveryDelay(){
+        if(jnd28RetryKind==='maintenance')return 30000;
+        if(jnd28RetryKind==='waiting')return 5000;
+        return Math.min(60000,10000*Math.pow(2,Math.min(3,Math.max(0,jnd28RecoveryFailures-1))));
+    }
     function jnd28RecoveryStatus(note){
         const el=document.getElementById('jnd28-recovery-status');if(!el)return;
         el.textContent=note;
@@ -2282,23 +2290,21 @@ body::before{background:none;animation:none;}
     function jnd28RecoveryTick(force=false){
         if(document.hidden&&!force)return;
         const now=Date.now();
-        const overdue= !jnd28LiveDataValid ||
-            (lastFetchTimestamp>0 && now-lastFetchTimestamp>270000) ||
-            (!isPollingNewPeriod && (!nextDrawTime||now>nextDrawTime+90000));
-        if(!overdue||jnd28LoadBusy)return;
-        if(!force && now-jnd28RecoveryLastAttempt<jnd28RecoveryDelay())return;
-        jnd28RecoveryLastAttempt=now;
-        jnd28RecoveryStatus((jnd28InMaintenanceWindow()?'⏸ 疑似例行维护':'↻ 网络/数据中断')+'，正在自动重连（'+Math.round(jnd28RecoveryDelay()/1000)+'秒复检）…');
-        void loadData(true).catch(e=>{jnd28RecoveryError=String(e?.message||e);console.warn('[JND28恢复守护] 重连失败',e);});
+        if(jnd28LoadBusy){if(jnd28Computing)void jnd28RefreshHeaderWhileBusy(force);return;}
+        const overdue=!jnd28LiveDataValid || (lastFetchTimestamp>0&&now-lastFetchTimestamp>270000) || !nextDrawTime || now>=nextDrawTime;
+        if(!force&&!overdue)return;
+        if(now-jnd28RecoveryLastAttempt<(force?1500:jnd28RecoveryDelay()) && !jnd28LiveDataValid)return;
+        if(force&&!overdue&&now-jnd28RecoveryLastAttempt<8000)return;
+        if(jnd28LiveDataValid&&(!nextDrawTime||now>=nextDrawTime)){startDataPolling();return;}
+        void loadData(true).catch(e=>{jnd28RecoveryError=String(e?.message||e);console.warn('[JND28恢复守护]',e);});
     }
     function jnd28StartRecovery(){
         if(jnd28RecoveryTimer)return;
-        jnd28RecoveryTimer=setInterval(()=>jnd28RecoveryTick(),10000);
-        // Android Chrome may suspend timers in background: explicitly revalidate on return.
-        document.addEventListener('visibilitychange',()=>{if(!document.hidden){jnd28RecoveryLastAttempt=0;jnd28RecoveryTick(true);}});
-        window.addEventListener('pageshow',ev=>{if(ev.persisted){jnd28RecoveryLastAttempt=0;jnd28RecoveryTick(true);}});
-        window.addEventListener('online',()=>{jnd28RecoveryLastAttempt=0;jnd28RecoveryTick(true);});
-        jnd28RecoveryStatus('✓ 自动恢复守护已启动，维护期间保持低频检查');
+        jnd28RecoveryTimer=setInterval(()=>jnd28RecoveryTick(),2000);
+        document.addEventListener('visibilitychange',()=>{if(!document.hidden)jnd28RecoveryTick(true);});
+        window.addEventListener('pageshow',ev=>{if(ev.persisted)jnd28RecoveryTick(true);});
+        window.addEventListener('online',()=>jnd28RecoveryTick(true));
+        jnd28RecoveryStatus('✓ 自动恢复守护已启动，维护期间低频复检');
     }
     window.JND28Recovery={
         status:()=>({live:jnd28LiveDataValid,busy:jnd28LoadBusy,maintenanceHint:jnd28InMaintenanceWindow(),failures:jnd28RecoveryFailures,lastGood:jnd28RecoveryLastGood,lastError:jnd28RecoveryError}),
@@ -2318,7 +2324,7 @@ body::before{background:none;animation:none;}
             try{
                 const u=new URL(v);if(u.protocol!=='https:')throw new Error('必须使用HTTPS接口');
                 if(u.username||u.password)throw new Error('网址不能包含登录信息');
-                jnd28CustomUrl=u.toString();__safeSet(JND28_DATA_URL_KEY,jnd28CustomUrl);
+                jnd28CustomUrl=u.toString();__safeSet(JND28_DATA_URL_KEY,jnd28CustomUrl);nextDrawTime=null;jnd28LiveDataValid=false;
                 jnd28SetNetStatus('自定义线路已保存，正在检测…',false);manualTrigger();
             }catch(e){jnd28SetNetStatus('地址无效：'+e.message,false);}
         },
@@ -2340,20 +2346,25 @@ body::before{background:none;animation:none;}
     function jnd28SetNetStatus(message,success){
         const el=document.getElementById('jnd28-net-status');
         if(el){el.textContent=message;el.style.color=success?'#54d6b6':'#e8aa70';}
+        const top=document.getElementById('ux-net');
+        if(top){top.textContent=message;const dot=top.parentElement?.querySelector('.ux-dot');if(dot){dot.style.background=success?'#5bd6b7':'#e8aa70';dot.style.boxShadow=success?'0 0 0 4px rgba(79,204,171,.1)':'0 0 0 4px rgba(232,170,112,.12)';}}
         const credit=document.getElementById('jnd28-net-credit');
         if(credit)credit.style.display=success&&jnd28ActiveLine==='world'?'block':'none';
     }
     function jnd28ParseCdown(value){
         if(typeof value==='number'&&Number.isFinite(value))return value;
         if(value&&typeof value==='object')return jnd28ParseCdown(value.seconds);
-        if(typeof value!=='string')return null;
-        const arr=value.split(':').map(Number);
+        if(typeof value!=='string'||!/^\d+(?::[0-5]\d){0,2}$/.test(value.trim()))return null;
+        const arr=value.trim().split(':').map(Number);
         if(!arr.length||arr.length>3||arr.some(x=>!Number.isFinite(x)||x<0))return null;
         return arr.reduce((acc,n)=>acc*60+n,0);
     }
-    function jnd28BeijingEpoch(str){
+    function jnd28BeijingEpoch(str,date){
         if(typeof str!=='string')return NaN;
-        const m=str.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+        let value=str.trim();
+        if(/^\d{2}:\d{2}:\d{2}$/.test(value)&&typeof date==='string')value=date.trim()+' '+value;
+        if(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(value))return Date.parse(value.replace(' ','T'));
+        const m=value.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/);
         if(!m)return NaN;
         return Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+08:00`);
     }
@@ -2362,32 +2373,38 @@ body::before{background:none;animation:none;}
         let nums=null;
         if([item.n1,item.n2,item.n3].every(x=>x!==undefined&&x!==null&&x!==''))nums=[item.n1,item.n2,item.n3].map(Number);
         else if(typeof item.number==='string'){
-            const match=item.number.match(/^(\d+)\s*\+\s*(\d+)\s*\+\s*(\d+)/);
+            const match=item.number.match(/^\s*([0-9])\s*[+,，]\s*([0-9])\s*[+,，]\s*([0-9])(?:\s*=\s*\d{1,2})?\s*$/);
             if(match)nums=[Number(match[1]),Number(match[2]),Number(match[3])];
+        }
+        // Keno source provides the real twenty numbers; derive the draw, never guess digits.
+        const rawKeno=item.keno??item.nbrs;
+        let keno=null;
+        if(rawKeno!=null){
+            if(Array.isArray(rawKeno))keno=rawKeno.map(Number);
+            else if(typeof rawKeno==='string'&&/^\s*\d{1,2}(?:\s*,\s*\d{1,2}){19}\s*$/.test(rawKeno))keno=rawKeno.split(',').map(Number);
+            if(!keno||keno.length!==20||new Set(keno).size!==20||keno.some(x=>!Number.isInteger(x)||x<1||x>80))return null;
+            keno.sort((a,b)=>a-b);
+            const groups=[[1,4,7,10,13,16],[2,5,8,11,14,17],[3,6,9,12,15,18]];
+            const check=groups.map(g=>g.reduce((acc,i)=>acc+keno[i],0)%10);
+            if(nums&&check.some((v,i)=>v!==nums[i]))return null;
+            nums=check;
         }
         if(!nums||nums.some(x=>!Number.isInteger(x)||x<0||x>9))return null;
         const sum=nums.reduce((a,b)=>a+b,0);
-        const supplied=item.sum??item.num;
+        const supplied=item.sum??item.num??(/^\d{1,2}$/.test(String(item.number??''))?item.number:undefined);
         if(supplied!==undefined&&supplied!==null&&supplied!==''&&Number(supplied)!==sum)return null;
         const state=getState(sum);
         if(item.combo&&STATES.includes(item.combo)&&item.combo!==state)return null;
         if(item.combination&&STATES.includes(item.combination)&&item.combination!==state)return null;
-        if(Array.isArray(item.keno)){
-            const k=item.keno.map(Number);
-            if(k.length!==20||new Set(k).size!==20||k.some(x=>!Number.isInteger(x)||x<1||x>80))return null;
-            const sorted=k.slice().sort((a,b)=>a-b);
-            const groups=[[1,4,7,10,13,16],[2,5,8,11,14,17],[3,6,9,12,15,18]];
-            const check=groups.map(g=>g.reduce((acc,i)=>acc+sorted[i],0)%10);
-            if(check.some((v,i)=>v!==nums[i]))return null;
-        }
         return {period:String(item.nbr),state,fullFormat:`${nums.join('+')}=${sum} ${state}`,
                 pureFormula:`${nums.join('+')}=${sum}`,time:typeof item.time==='string'?item.time:null,
                 date:typeof item.date==='string'?item.date:null,
-                keno:Array.isArray(item.keno)?item.keno.map(Number):null};
+                keno:Array.isArray(item.keno)?item.keno.map(Number):keno};
     }
     function jnd28NormalizePayload(raw,kind){
-        if(!raw||typeof raw!=='object'||raw.ok===false)throw Error('接口返回错误或空数据');
+        if(!raw||typeof raw!=='object'||raw.ok===false||(kind==='legacy'&&raw.message!=='success')||['error','request timeout'].includes(raw.message))throw Error('接口返回错误或空数据');
         let arr=[],countdown=null;
+        const resting=raw.data?.countdown?.resting===true||raw.countdown?.resting===true;
         if(Array.isArray(raw.data)){
             arr=raw.data;countdown=jnd28ParseCdown(raw.countdown);
         }else if(Array.isArray(raw.data?.items)){
@@ -2401,11 +2418,14 @@ body::before{background:none;animation:none;}
         }else if(raw.data&&raw.data.nbr){arr=[raw.data];countdown=jnd28ParseCdown(raw.data.countdown);}
         if(!arr.length)throw Error('未识别到开奖数据数组');
         const parsed=arr.map(jnd28ValidateItem).filter(Boolean);
+        const highest=Math.max(...arr.map(x=>Number(x?.nbr)||0));
+        if(!parsed.some(x=>Number(x.period)===highest))throw Error('最新一期号码校验未通过');
         if(!parsed.length||parsed.length/arr.length<0.9)throw Error('开奖号码校验未通过');
-        const byId=new Map(parsed.map(x=>[x.period,x]));
+        const byId=new Map();
+        for(const row of parsed){const old=byId.get(row.period);if(old&&old.fullFormat!==row.fullFormat)throw Error('接口同一期号码冲突');byId.set(row.period,row);}
         const items=[...byId.values()].sort((a,b)=>Number(a.period)-Number(b.period));
         if(!items.length)throw Error('无有效号码');
-        return {items,countdown};
+        return {items,countdown,resting,receivedAt:Date.now()};
     }
     async function jnd28FetchJSON(url,timeout=5000){
         const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),timeout);
@@ -2417,27 +2437,77 @@ body::before{background:none;animation:none;}
             return obj;
         }finally{clearTimeout(timer);}
     }
-    async function jnd28GetFromWorld(){
-        // 最新一期提供下期倒计时，最近100期用于更新历史缓存。
-        const [list,latest]=await Promise.all([
-           jnd28FetchJSON('https://pc28.world/api/v1/draws?limit=100',7000),
-           jnd28FetchJSON('https://pc28.world/api/v1/draws/latest',7000)
+    async function jnd28GetFromWorld(headerOnly=false){
+        const latestUrl='https://pc28.world/api/v1/draws/latest';
+        if(headerOnly)return jnd28NormalizePayload(await jnd28FetchJSON(latestUrl,4500),'world');
+        const [norm,single]=await Promise.all([
+           jnd28FetchJSON(JND28_SOURCE_TABLE.world.url,5000).then(raw=>jnd28NormalizePayload(raw,'world')),
+           jnd28FetchJSON(latestUrl,5000).then(raw=>jnd28NormalizePayload(raw,'world'))
         ]);
-        const norm=jnd28NormalizePayload(list,'world');
-        const single=jnd28NormalizePayload(latest,'world');
         const seen=new Map(norm.items.map(x=>[x.period,x]));
-        single.items.forEach(x=>seen.set(x.period,x));
+        for(const row of single.items){const old=seen.get(row.period);if(old&&old.fullFormat!==row.fullFormat)throw Error('最新接口与历史接口号码冲突');seen.set(row.period,row);}
         norm.items=[...seen.values()].sort((a,b)=>Number(a.period)-Number(b.period));
-        norm.countdown=single.countdown;
+        if(norm.items.at(-1).period!==single.items.at(-1).period)throw Error('最新接口与历史接口期号尚未同步');
+        norm.countdown=single.countdown;norm.resting=single.resting;norm.receivedAt=single.receivedAt;
         return norm;
     }
-    async function jnd28GetFromLegacy(){
-        const raw=await jnd28FetchJSON(JND28_SOURCE_TABLE.legacy.url,7000);
-        return jnd28NormalizePayload(raw,'legacy');
+    function jnd28NormalizeSumOnly(raw){
+        if(raw?.message!=='success'||!Array.isArray(raw.data)||!raw.data.length)throw Error('和值接口无有效数据');
+        const rows=raw.data.slice().sort((a,b)=>Number(b.nbr)-Number(a.nbr));const row=rows[0];
+        if(!/^\d{1,2}$/.test(String(row.number??row.num??''))||row.n1!=null||row.n2!=null||row.n3!=null)throw Error('完整号码校验失败，不能退化为和值');
+        const text=String(row.num??row.number??'');
+        if(!/^\d{1,2}$/.test(text)||Number(text)>27||!/^\d{4,12}$/.test(String(row.nbr)))throw Error('和值接口最新数据无效');
+        const state=getState(Number(text));
+        if(row.combination&&row.combination!==state)throw Error('和值与组合冲突');
+        if(/^\d{1,2}$/.test(String(row.number??''))&&Number(row.number)!==Number(text))throw Error('和值字段冲突');
+        return {items:[{period:String(row.nbr),state,fullFormat:`${Number(text)} ${state}（仅和值）`,time:row.time,date:row.date}],countdown:jnd28ParseCdown(raw.countdown),receivedAt:Date.now(),displayOnly:true};
+    }
+    async function jnd28GetFromLegacy(headerOnly=false){
+        const n=headerOnly?1:100;
+        try{
+            const raw=await jnd28FetchJSON('https://pc28.help/api/keno.json?nbr='+n,4500);
+            if(raw.message!=='success')throw Error('Keno状态异常');
+            return jnd28NormalizePayload(raw,'legacy');
+        }catch(first){
+            const raw=await jnd28FetchJSON('https://pc28.help/api/kj.json?nbr='+n,4500);
+            if(raw.message!=='success')throw Error('开奖状态异常');
+            try{return jnd28NormalizePayload(raw,'legacy');}catch(e){return jnd28NormalizeSumOnly(raw);}
+        }
+    }
+    function jnd28CheckHistory(result,id,headerOnly=false){
+        const latest=result.items.at(-1);
+        // Offline real records remain real; never mix a different numbering series.
+        if(historyData.length&&!jnd28HistoryIsSynthetic){
+            const latestLocal=historyData.at(-1);
+            if(Number(latest.period)<Number(latestLocal.period))throw Error('线路期号落后于当前记录');
+            const lookup=new Map(historyData.map(x=>[x.period,x]));let checked=0;
+            for(const row of result.items){
+                const old=lookup.get(row.period);if(!old)continue;
+                const a=parseNumbersFromFormat(old.fullFormat||old.pureFormula||''),b=parseNumbersFromFormat(row.fullFormat);
+                if(a&&b){checked++;if(a.sum!==b.sum||a.n1!==b.n1||a.n2!==b.n2||a.n3!==b.n3)throw Error('同一期与本地历史不一致，禁止混用');}
+                if(a&&!b&&result.displayOnly&&a.sum!==Number(row.fullFormat.split(' ')[0]))throw Error('同一期和值与历史不一致');
+                const oldTime=jnd28BeijingEpoch(old.time,old.date),newTime=jnd28BeijingEpoch(row.time,row.date);
+                if(Number.isFinite(oldTime)&&Number.isFinite(newTime)&&Math.abs(oldTime-newTime)>120000)throw Error('同一期开奖时间不一致');
+            }
+            if(jnd28PreferredLine&&id!==jnd28PreferredLine&&!checked&&!(headerOnly&&id===jnd28ActiveLine))throw Error('备用线路缺少重叠期号核验，未混用');
+        }
+        if(jnd28HeaderLatest&&Number(latest.period)<Number(jnd28HeaderLatest.period))throw Error('线路数据落后于顶部最近已验证期号');
+    }
+    function jnd28Classify(result){
+        const latest=result.items.at(-1),ts=jnd28BeijingEpoch(latest.time,latest.date),age=Date.now()-ts;
+        const validFresh=Number.isFinite(ts)&&age>=-120000&&age<=30*60*1000;
+        const validClock=Number.isFinite(result.countdown)&&result.countdown>0&&result.countdown<=600&&result.receivedAt+result.countdown*1000>Date.now();
+        if(result.resting&&Number.isFinite(ts)&&age>=-120000&&age<=60*60*1000)return 'maintenance';
+        if(validFresh&&validClock)return result.displayOnly?'partial':'live';
+        if(Number.isFinite(ts)&&age>=-120000&&age<=60*60*1000&&result.countdown===0&&jnd28InMaintenanceWindow())return 'maintenance';
+        if(validFresh&&(result.countdown===0||(Number.isFinite(result.countdown)&&result.countdown>0&&result.countdown<=600&&result.receivedAt+result.countdown*1000<=Date.now())))return 'waiting';
+        throw Error('缺少有效倒计时，或开奖时间已过期');
     }
     async function jnd28Acquire(){
-        const attempts=jnd28LineMode==='auto'?['world','legacy']:[jnd28LineMode];
-        const errors=[];
+        const order=['world','legacy'];
+        if(order.includes(jnd28PreferredLine))order.sort((a,b)=>a===jnd28PreferredLine?-1:b===jnd28PreferredLine?1:0);
+        const attempts=jnd28LineMode==='auto'?order:[jnd28LineMode];
+        const errors=[];let candidate=null;
         for(const id of attempts){
             try{
                 let result;
@@ -2445,60 +2515,115 @@ body::before{background:none;animation:none;}
                 else if(id==='legacy')result=await jnd28GetFromLegacy();
                 else if(id==='custom'){
                     if(!jnd28CustomUrl)throw Error('尚未配置接口网址');
-                    result=jnd28NormalizePayload(await jnd28FetchJSON(jnd28CustomUrl,7000),'custom');
+                    result=jnd28NormalizePayload(await jnd28FetchJSON(jnd28CustomUrl,5000),'custom');
                 }else throw Error('未知线路');
-                // 必须有可靠且未过期的开奖时钟，才可计入正式前向锁单。
-                const latest=result.items[result.items.length-1];
-                const ts=jnd28BeijingEpoch(latest.time);
-                const age=Date.now()-ts;
-                const validClock=Number.isFinite(result.countdown)&&result.countdown>0&&result.countdown<=600;
-                const validFresh=Number.isFinite(ts)&&age>=-120000&&age<=30*60*1000;
-                if(!validClock||!validFresh)
-                    throw Error('缺少有效倒计时，或最近开奖已超过30分钟（仅可离线查看）');
-                if(historyData.length&&!isSandboxData){
-                    const latestLocal=historyData[historyData.length-1];
-                    if(Number(latest.period)<Number(latestLocal.period))throw Error('线路期号落后于当前记录');
-                    const lookup=new Map(historyData.map(x=>[x.period,x]));
-                    let checked=0,discrepancies=0;
-                    for(const row of result.items){
-                        const old=lookup.get(row.period);if(!old)continue;
-                        const a=parseNumbersFromFormat(old.fullFormat||old.pureFormula||'');
-                        const b=parseNumbersFromFormat(row.fullFormat);
-                        if(a&&b){checked++;if(a.sum!==b.sum||a.n1!==b.n1||a.n2!==b.n2||a.n3!==b.n3)discrepancies++;}
-                    }
-                    if(discrepancies)throw Error(`${discrepancies}期与本地历史不一致，禁止混用`);
-                }
-                return {...result,source:id};
+                jnd28CheckHistory(result,id);
+                const kind=jnd28Classify(result),item={...result,source:id,kind};
+                if(kind==='live')return item;
+                if(!candidate||Number(item.items.at(-1).period)>Number(candidate.items.at(-1).period))candidate=item;
+                if(kind==='maintenance'||kind==='waiting')return item;
             }catch(e){errors.push(`${id}: ${e.message||String(e)}`);}
         }
+        if(candidate)return candidate;
         throw Error(errors.join('；'));
+    }
+    function jnd28SourceLabel(id){return id==='world'?'pc28.world':id==='legacy'?'pc28.help':'自定义接口';}
+    function jnd28ApplyHeader(result){
+        const row=result.items.at(-1),old=jnd28HeaderLatest;
+        if(old&&Number(row.period)<Number(old.period))return;
+        if(old&&row.period===old.period){
+            const a=parseNumbersFromFormat(old.fullFormat),b=parseNumbersFromFormat(row.fullFormat);
+            if(a&&b&&old.fullFormat!==row.fullFormat)return;
+            if(a&&!b){if(a.sum!==Number(row.fullFormat.split(' ')[0]))return;}
+            else jnd28HeaderLatest=row;
+        }else jnd28HeaderLatest=row;
+        const oldDeadline=jnd28HeaderDeadline;
+        jnd28HeaderState=result.kind;
+        jnd28HeaderDeadline=Number.isFinite(result.countdown)&&result.countdown>0?result.receivedAt+result.countdown*1000:null;
+        if(jnd28HeaderDeadline&&((jnd28AwaitPeriod&&row.period===jnd28AwaitPeriod)||(old?.period===row.period&&oldDeadline&&oldDeadline<=Date.now())))jnd28HeaderDeadline=Math.min(jnd28HeaderDeadline,Date.now()+5000);
+        jnd28RenderHeader();jnd28PaintCountdown();
+    }
+    function jnd28RenderHeader(){
+        const row=jnd28HeaderLatest;
+        if(!row){document.getElementById('top-period').textContent='待同步';document.getElementById('top-result-display').textContent='等待真实开奖';return;}
+        const el=document.getElementById('top-period');if(el.textContent!==row.period)el.textContent=row.period;
+        const pill=document.getElementById('ux-live-period');if(pill&&pill.textContent!==row.period)pill.textContent=row.period;
+        if(row.period!==lastRevealPeriod||revealState.full!==row.fullFormat){lastRevealPeriod=row.period;initReveal(row.fullFormat);}
+    }
+    function jnd28PaintCountdown(){
+        const el=document.getElementById('countdown-val');if(!el)return;
+        let text='等待同步';
+        if(jnd28HeaderState==='maintenance')text='维护复检中';
+        else if(jnd28HeaderState==='offline')text='离线重试中';
+        else if(jnd28HeaderState==='waiting')text='等待开奖';
+        else if(jnd28HeaderDeadline){
+            const sec=Math.max(0,Math.ceil((jnd28HeaderDeadline-Date.now())/1000));
+            text=sec>0?`${String(Math.floor(sec/60)).padStart(2,'0')}:${String(sec%60).padStart(2,'0')}`:'等待开奖';
+        }
+        if(el.textContent!==text)el.textContent=text;
+    }
+    async function jnd28RefreshHeaderWhileBusy(force=false){
+        if(!jnd28Computing||jnd28HeaderBusy||document.hidden)return;
+        const now=Date.now();
+        if(now-jnd28HeaderLastAttempt<10000)return;
+        if(!force&&jnd28HeaderDeadline&&now<jnd28HeaderDeadline)return;
+        if(!force&&jnd28HeaderState==='maintenance'&&now-jnd28HeaderLastAttempt<30000)return;
+        const id=jnd28ActiveLine||jnd28PreferredLine;if(!id||(jnd28LineMode!=='auto'&&jnd28LineMode!==id))return;
+        const mode=jnd28LineMode,url=jnd28CustomUrl;
+        jnd28HeaderBusy=true;jnd28HeaderLastAttempt=now;
+        try{
+            const result=id==='world'?await jnd28GetFromWorld(true):id==='legacy'?await jnd28GetFromLegacy(true):jnd28NormalizePayload(await jnd28FetchJSON(url,4500),'custom');
+            if(mode!==jnd28LineMode||url!==jnd28CustomUrl||!jnd28Computing)return;
+            jnd28CheckHistory(result,id,true);const kind=jnd28Classify(result);
+            jnd28ApplyHeader({...result,source:id,kind});
+            jnd28SetNetStatus(`${jnd28SourceLabel(id)} · ${kind==='live'?'开奖已同步（模型处理中）':kind==='maintenance'?'维护复检':kind==='partial'?'仅和值，等待完整原号':'等待开奖'}`,kind==='live');
+        }catch(e){if(jnd28Computing&&(!jnd28HeaderDeadline||Date.now()>=jnd28HeaderDeadline)){jnd28HeaderState='offline';jnd28PaintCountdown();jnd28SetNetStatus('顶部开奖复检失败 · 保留上次真实结果',false);}}
+        finally{jnd28HeaderBusy=false;}
     }
     async function loadData(isSilent=false){
         if(jnd28LoadBusy)return false;
-        jnd28LoadBusy=true;
+        jnd28LoadBusy=true;jnd28RecoveryLastAttempt=Date.now();
+        const requestMode=jnd28LineMode,requestUrl=jnd28CustomUrl;
         try{
         jnd28InitNetUI();
         const btn=document.getElementById('refreshBtn');
         const statusTag=document.getElementById('engine-status');
         if(!isSilent){btn.disabled=true;btn.innerText='📡 正在检查数据线路…';}
-        let result=null;
-        try{result=await jnd28Acquire();}catch(e){
-            console.warn('[JND28 v8.2] 实时开奖获取失败',e);
-            jnd28LiveDataValid=false;jnd28ActiveLine='';nextDrawTime=null;
-            jnd28RecoveryFailures++;jnd28RecoveryError=String(e?.message||e);
-            const hint=jnd28InMaintenanceWindow()?'疑似例行维护':'开奖数据暂不可用';
-            jnd28SetNetStatus(hint+'：暂停正式锁单，系统会自动重试。'+(jnd28LineMode==='auto'?'正在轮询备用线路。':''),false);
-            jnd28RecoveryStatus('⏸ '+hint+' · 将自动复检；当前记录安全保留');
-            if(!historyData.length){historyData=getFallbackMock();isSandboxData=true;jnd28HistoryIsSynthetic=true;}
-            else isSandboxData=true;
+        let result=null,fetchError=null;
+        try{result=await jnd28Acquire();}catch(e){fetchError=e;}
+        if(requestMode!==jnd28LineMode||requestUrl!==jnd28CustomUrl){jnd28QueuedRefresh=true;return false;}
+        if(result&&result.kind!=='live'){
+            jnd28ApplyHeader(result);
+            jnd28RetryKind=result.kind==='partial'?'waiting':result.kind;
+            jnd28LiveDataValid=false;nextDrawTime=null;
+            const hint=result.kind==='maintenance'?'接口正常 · 例行维护':result.kind==='partial'?'仅和值 · 等待完整原号':'接口正常 · 等待新一期';
+            jnd28SetNetStatus(hint+' · 暂停正式锁单',false);
+            jnd28RecoveryStatus(hint+' · 自动复检');
+            if(statusTag)statusTag.innerHTML='<span class="engine-type" style="background:#b04833;color:#fff;">⚠️ 未取得完整实时数据 · 不创建正式锁单</span>';
+            if(!historyData.length){historyData=getFallbackMock();jnd28HistoryIsSynthetic=true;}
+            isSandboxData=true;result=null;
+        }else if(fetchError){
+            console.warn('[JND28] 实时开奖获取失败',fetchError);
+            jnd28LiveDataValid=false;nextDrawTime=null;
+            jnd28RetryKind=jnd28InMaintenanceWindow()?'maintenance':'offline';
+            jnd28HeaderState='offline';jnd28HeaderDeadline=null;
+            jnd28RecoveryFailures++;jnd28RecoveryError=String(fetchError?.message||fetchError);
+            const hint=jnd28InMaintenanceWindow()?'疑似维护或线路异常':'开奖数据暂不可用';
+            jnd28SetNetStatus(hint+' · 保留上次真实开奖 · 自动重试',false);
+            jnd28RecoveryStatus('⏸ '+hint+' · '+jnd28RecoveryError);
+            if(!historyData.length){historyData=getFallbackMock();jnd28HistoryIsSynthetic=true;}
+            isSandboxData=true;
             if(statusTag)statusTag.innerHTML='<span class="engine-type" style="background:#b04833;color:#fff;">⚠️ 离线/缓存 · 不创建正式锁单</span>';
         }
         if(result){
             const latest=result.items[result.items.length-1];
-            jnd28ActiveLine=result.source;jnd28LiveDataValid=true;
+            jnd28ActiveLine=result.source;jnd28PreferredLine=result.source;jnd28LiveDataValid=true;jnd28RetryKind='offline';
+            if(jnd28AwaitPeriod&&latest.period!==jnd28AwaitPeriod)jnd28AwaitPeriod='';
+            jnd28ApplyHeader(result);
             jnd28RecoveryFailures=0;jnd28RecoveryError='';jnd28RecoveryLastGood=Date.now();
             jnd28RecoveryStatus('✓ 数据线路已恢复，持续监测中；上次恢复：'+new Date().toLocaleTimeString('zh-CN',{hour12:false}));
-            nextDrawTime=Date.now()+result.countdown*1000;
+            nextDrawTime=result.receivedAt+result.countdown*1000;
+            if(jnd28AwaitPeriod&&latest.period===jnd28AwaitPeriod)nextDrawTime=Math.min(nextDrawTime,Date.now()+5000);
             // 离线恢复时，只在历史记录明确是沙盒数据的情况下替换；真实历史保留。
             historyData=[...new Map([...(jnd28HistoryIsSynthetic?[]:historyData),...result.items].map(x=>[x.period,x])).values()]
               .sort((a,b)=>Number(a.period)-Number(b.period)).slice(-1000);
@@ -2507,9 +2632,13 @@ body::before{background:none;animation:none;}
             try{window.dispatchEvent(new CustomEvent('jnd28:validated-live',{detail:{source:result.source,rows:result.items}}));}catch(_e){}
 
             const src=result.source==='world'?'pc28.world':result.source==='legacy'?'pc28.help':'自定义接口';
-            jnd28SetNetStatus(`已连接 ${src} · 最新 ${latest.period} · 下期约${Math.ceil(result.countdown)}秒`,true);
+            jnd28SetNetStatus(`已连接 ${src} · 最新 ${latest.period} · 北京时间 ${new Date().toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})} 同步`,true);
             if(statusTag)statusTag.innerHTML=`<span class="engine-type" style="background:#137c72;color:#fff;">📡 ${src} 实时同步</span>`;
         }
+        // Paint the top bar before slow TensorFlow / research / ledger work.
+        jnd28RenderHeader();jnd28PaintCountdown();jnd28Computing=true;
+        if(btn){btn.disabled=false;btn.innerText='🔄 同步最新数据';}
+        await new Promise(resolve=>setTimeout(resolve,0));
         const curPeriod=historyData.length?historyData[historyData.length-1].period:'';
         try{if(window.ResearchV8)await window.ResearchV8.onHistory(historyData,isSandboxData||(Date.now()-lastFetchTimestamp)>300000);}catch(v8err){console.error('research error',v8err);}
         const isNewPeriodArrived=(curPeriod!==lastProcessedPeriod);
@@ -2529,7 +2658,8 @@ body::before{background:none;animation:none;}
         if(!isSilent){btn.disabled=false;btn.innerText='🔄 同步最新数据';}
         return Boolean(result);
         }finally{
-            jnd28LoadBusy=false;
+            jnd28Computing=false;jnd28LoadBusy=false;
+            if(jnd28QueuedRefresh){jnd28QueuedRefresh=false;setTimeout(()=>void loadData(true).catch(console.warn),0);}
             const resetBtn=document.getElementById('refreshBtn');
             if(!isSilent && resetBtn){resetBtn.disabled=false;resetBtn.innerText='🔄 同步最新数据';}
         }
@@ -2557,54 +2687,28 @@ body::before{background:none;animation:none;}
 	}
 
 	async function manualTrigger(){
-		isPollingNewPeriod=false;
-		if(pollingTimer)clearTimeout(pollingTimer);
-		await loadData(false);
-	}
-
-	function startDataPolling(){
+        if(jnd28LoadBusy){
+            if(jnd28Computing)void jnd28RefreshHeaderWhileBusy(true);
+            if(!jnd28Computing||!jnd28LiveDataValid)jnd28QueuedRefresh=true;
+            return;
+        }
+        if(pollingTimer){clearTimeout(pollingTimer);pollingTimer=null;}
+        await loadData(false);
+    }
+    function startDataPolling(){
         if(isPollingNewPeriod||jnd28LoadBusy)return;
         isPollingNewPeriod=true;
-        let retryCount=0;
-        // 20 quick retries are useful around a normal draw; the separate watchdog handles >30 min breaks.
-        const maxRetries=20;
-        const statusTag=document.getElementById('engine-status');
-        if(statusTag)statusTag.innerHTML='<span class="engine-type" style="background:#ffd700;color:#000;">⏳ 开奖延迟 · 正在自动核验</span>';
-        void poll();
-        async function poll(){
-            if(!isPollingNewPeriod)return;
-            const oldPeriod=historyData.length?historyData[historyData.length-1].period:'';
-            try{await loadData(true);}catch(e){console.warn('[JND28] 开奖追踪异常',e);}
-            if(!isPollingNewPeriod)return;
-            const newPeriod=historyData.length?historyData[historyData.length-1].period:'';
-            if(newPeriod!==oldPeriod||retryCount>=maxRetries||!jnd28LiveDataValid){
-                isPollingNewPeriod=false;
-                if(pollingTimer){clearTimeout(pollingTimer);pollingTimer=null;}
-                if(!jnd28LiveDataValid)jnd28RecoveryStatus('⏸ 暂停正式锁单 · 自动恢复守护继续检查');
-                return;
-            }
-            retryCount++;
-            pollingTimer=setTimeout(poll,3000);
-        }
+        jnd28AwaitPeriod=historyData.length&&!jnd28HistoryIsSynthetic?historyData.at(-1).period:'';
+        void loadData(true).catch(e=>console.warn('[JND28] 开奖追踪异常',e)).finally(()=>{isPollingNewPeriod=false;});
     }
-
-	function initCountdown(){
-		setInterval(()=>{
-            if(!jnd28LiveDataValid){document.getElementById('countdown-val').innerText=jnd28InMaintenanceWindow()?'维护复检中':'离线重试中';return;}
-			if(isPollingNewPeriod){document.getElementById("countdown-val").innerText=`同步中...`;return;}
-			let remaining;
-			if(nextDrawTime){
-				remaining=Math.max(0,Math.floor((nextDrawTime-Date.now())/1000));
-				if(remaining<=0){nextDrawTime=null;startDataPolling();return;}
-			}else{
-                document.getElementById('countdown-val').innerText='同步中';
-                startDataPolling();return;
-			}
-			const m=Math.floor(remaining/60).toString().padStart(2,'0');
-			const s=(remaining%60).toString().padStart(2,'0');
-			document.getElementById("countdown-val").innerText=`${m}:${s}`;
-		},1000);
-	}
+    function initCountdown(){
+        setInterval(()=>{
+            jnd28PaintCountdown();
+            if(document.hidden)return;
+            if(jnd28LoadBusy){if(jnd28Computing)void jnd28RefreshHeaderWhileBusy();return;}
+            if(jnd28LiveDataValid&&(!nextDrawTime||Date.now()>=nextDrawTime))startDataPolling();
+        },1000);
+    }
 
 	function resetRevealState(){
 		revealState.step=0;
@@ -2648,8 +2752,7 @@ body::before{background:none;animation:none;}
 	function updateTopDashboard(){
 		if(!historyData.length)return;
 		const latest=historyData[historyData.length-1];
-		document.getElementById("top-period").innerText=latest.period;
-		if(latest.period!==lastRevealPeriod){lastRevealPeriod=latest.period;initReveal(latest.fullFormat);}
+		jnd28RenderHeader();
 		try{const num=String(latest.period).replace(/\D/g,'');document.getElementById("next-period").innerText=(num&&/^\d+$/.test(num))?(BigInt(num)+1n).toString():'待同步';}
 		catch(e){document.getElementById("next-period").innerText='同步中';}
 	}
@@ -2729,10 +2832,6 @@ body::before{background:none;animation:none;}
 		loadPredictionStats();
 		loadData(false);
 	};
-	document.addEventListener('visibilitychange',()=>{
-        // v10.2.1: resumed tabs reconnect via watchdog; prevent simultaneous fetches.
-        if(document.visibilityState==='visible')jnd28RecoveryTick(true);
-	});
 	/* v5 research extension: distinct namespace; never overwrites v4.3 DS or legacy dual stores. */
 /* v5 research extension: distinct namespace; never overwrites v4.3 DS or legacy dual stores. */
 /* JND28 v6 adaptive research: browser-native, prequential, no betting automation. */
